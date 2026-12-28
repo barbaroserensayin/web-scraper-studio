@@ -1,4 +1,17 @@
 import queue
+import re
+
+def _clean_url(raw_url: str) -> str:
+    """Yanlışlıkla yapıştırılan Markdown [url](url) veya boşluklu linkleri temizler."""
+    text = (raw_url or "").strip()
+    md_match = re.search(r"\((https?://[^)\s]+)\)", text)
+    if md_match:
+        return md_match.group(1).strip()
+    url_match = re.search(r"https?://[^\s\]<>"']+", text)
+    if url_match:
+        return url_match.group(0).strip()
+    return text
+
 import threading
 from typing import List, Dict, Any
 
@@ -139,7 +152,7 @@ def on_save_favorite(
 
         msg = save_favorite(
             name=fav_name,
-            url=url,
+            url=_clean_url(url),
             engine=engine,
             item_selector=item_selector or "",
             item_selector_type=item_selector_type or "css",
@@ -181,7 +194,7 @@ def _execute_scrape_stream(
         return
 
     cfg = ScrapeJobConfig(
-        url=url.strip(),
+        url=_clean_url(url),
         engine=engine,
         filters=filters,
         item_selector=(item_selector or "").strip(),

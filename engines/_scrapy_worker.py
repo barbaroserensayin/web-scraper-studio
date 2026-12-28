@@ -1,6 +1,20 @@
+import importlib.metadata as _im
 import json
 import os
 import sys
+
+# PyInstaller .exe içinde eksik .dist-info yüzünden Scrapy sürüm kontrolü çökmesin
+_orig_version = _im.version
+
+
+def _safe_version(dist_name: str) -> str:
+    try:
+        return _orig_version(dist_name)
+    except _im.PackageNotFoundError:
+        return "0.0.0"
+
+
+_im.version = _safe_version
 
 if os.getcwd() not in sys.path:
     sys.path.insert(0, os.getcwd())

@@ -4,11 +4,18 @@ from typing import List, Dict
 
 from engines.base import BaseScraper, ScrapeJobConfig, LogCallback, emit_log
 from core.parser import parse_html, extract_next_page_url
-from core.rate_limiter import get_random_headers, human_delay, detect_block, retry_call
+from core.rate_limiter import get_chrome_user_agent, human_delay, detect_block, retry_call
+
+STEALTH_JS = """
+Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+Object.defineProperty(navigator, 'languages', { get: () => ['tr-TR', 'tr', 'en-US', 'en'] });
+Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] });
+window.chrome = window.chrome || { runtime: {} };
+"""
 
 
 class PlaywrightEngine(BaseScraper):
-    """Colab'ın aktif asyncio döngüsüyle çakışmaması için ayrı thread'de çalışır."""
+    """Stealth korumalı Playwright motoru (Colab ve Windows .exe uyumlu)."""
 
     def _run_in_thread(self, config: ScrapeJobConfig, log_fn: LogCallback) -> List[Dict[str, str]]:
         from playwright.sync_api import sync_playwright
@@ -18,7 +25,12 @@ class PlaywrightEngine(BaseScraper):
         current_url = config.url.strip()
 
         with sync_playwright() as p:
-            launch_args = ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
+            launch_args = [
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+                "--disable-gpu",
+                "--disable-blink-features=AutomationControlled",
+            ]
             browser = None
             for channel in (None, "msedge", "chrome"):
                 try:
@@ -31,11 +43,13 @@ class PlaywrightEngine(BaseScraper):
                     continue
             if browser is None:
                 raise RuntimeError("Tarayıcı bulunamadı. Windows'ta Microsoft Edge/Chrome kurulu olduğundan emin olun.")
+
             context = browser.new_context(
-                user_agent=get_random_headers()["User-Agent"],
+                user_agent=get_chrome_user_agent(),
                 viewport={"width": 1366, "height": 768},
                 locale="tr-TR",
             )
+            context.add_init_script(STEALTH_JS)
             page = context.new_page()
 
             try:
@@ -55,7 +69,6 @@ class PlaywrightEngine(BaseScraper):
                         if config.wait_selector and config.wait_selector.strip():
                             page.wait_for_selector(config.wait_selector.strip(), timeout=config.timeout * 1000)
                         else:
-                            # Dinamik ağ isteklerinin oturması için kısa bekleme
                             try:
                                 page.wait_for_load_state("networkidle", timeout=8000)
                             except Exception:
@@ -68,7 +81,6 @@ class PlaywrightEngine(BaseScraper):
                         emit_log(log_fn, f"[Playwright] Sayfa yükleme hatası: {exc}")
                         break
 
-                    # Sonsuz kaydırma (infinite scroll) desteği
                     for s in range(max(0, int(config.scroll_count))):
                         emit_log(log_fn, f"[Playwright] Sayfa aşağı kaydırılıyor ({s + 1}/{config.scroll_count})...")
                         page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
@@ -78,7 +90,7 @@ class PlaywrightEngine(BaseScraper):
                     status_code = response.status if response else 200
                     blocked, reason = detect_block(status_code, html_content)
                     if blocked:
-                        emit_log(log_fn, f"[Playwright] UYARI: {reason}")
+                        emit_log(log_fn, f"[Playwright] UYARI: {reason} (Ağır Cloudflare/CAPTCHA için ScraperAPI önerilir.)")
                         break
 
                     page_records = parse_html(
@@ -130,12 +142,13 @@ class SeleniumEngine(BaseScraper):
         options.add_argument("--no-sandbox")
         options.add_argument("--disable-dev-shm-usage")
         options.add_argument("--disable-gpu")
-        options.add_argument(f"user-agent={get_random_headers()['User-Agent']}")
+        options.add_argument("--disable-blink-features=AutomationControlled")
+        options.add_argument(f"user-agent={get_chrome_user_agent()}")
 
         try:
             driver = webdriver.Chrome(options=options)
         except Exception as exc:
-            emit_log(log_fn, f"[Selenium] Chrome/ChromeDriver başlatılamadı: {exc}. Colab'da Playwright kullanmanız önerilir.")
+            emit_log(log_fn, f"[Selenium] Chrome/ChromeDriver başlatılamadı: {exc}. Playwright kullanmanız önerilir.")
             return []
 
         all_records: List[Dict[str, str]] = []

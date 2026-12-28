@@ -2,10 +2,13 @@ import random
 import time
 from typing import Callable, Optional, Tuple, Any
 
-USER_AGENTS = [
+CHROME_USER_AGENTS = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+]
+
+USER_AGENTS = CHROME_USER_AGENTS + [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:127.0) Gecko/20100101 Firefox/127.0",
 ]
 
@@ -19,6 +22,11 @@ BLOCK_SIGNATURES = [
     "verify you are human",
     "access denied",
 ]
+
+
+def get_chrome_user_agent() -> str:
+    """Chromium tabanlı tarayıcılar (Playwright/Selenium) için tutarlı Chrome UA döndürür."""
+    return random.choice(CHROME_USER_AGENTS)
 
 
 def get_random_headers(extra_headers: Optional[dict] = None) -> dict:

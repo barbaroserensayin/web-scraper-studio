@@ -4,6 +4,7 @@ venv_build/
 build/
 dist/
 *.spec
+.gradio/
 storage/*.db
 exports/*
 !exports/.gitkeep

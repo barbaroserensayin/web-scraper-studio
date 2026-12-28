@@ -6,6 +6,8 @@ from typing import List, Dict
 from urllib.parse import quote_plus
 
 import pandas as pd
+from openpyxl.styles import Font
+from openpyxl.utils import get_column_letter
 from sqlalchemy import create_engine
 
 EXPORT_DIR = "exports"
@@ -16,6 +18,19 @@ def _safe_filename(prefix: str) -> str:
     clean = clean.strip("_") or "scrape_data"
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     return f"{clean}_{stamp}"
+
+
+def _convert_numeric_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """Tamamı sayılardan oluşan sütunları Excel'de hesaplanabilir sayı tipine çevirir."""
+    out = df.copy()
+    for col in out.columns:
+        non_empty = out[col].astype(str).str.strip()
+        non_empty = non_empty[non_empty != ""]
+        if len(non_empty) == 0:
+            continue
+        if non_empty.str.match(r"^-?\d+(\.\d+)?$").all():
+            out[col] = pd.to_numeric(out[col], errors="coerce")
+    return out
 
 
 def export_to_file(records: List[Dict[str, str]], fmt: str = "excel", filename_prefix: str = "veriler") -> str:
@@ -30,13 +45,27 @@ def export_to_file(records: List[Dict[str, str]], fmt: str = "excel", filename_p
 
     if fmt == "csv":
         path = os.path.join(EXPORT_DIR, f"{base_name}.csv")
-        # utf-8-sig: Excel'de Türkçe karakterlerin bozulmaması için BOM ekler
         df.to_csv(path, index=False, encoding="utf-8-sig")
         return path
 
     if fmt in ("excel", "xlsx"):
         path = os.path.join(EXPORT_DIR, f"{base_name}.xlsx")
-        df.to_excel(path, index=False, engine="openpyxl")
+        df_excel = _convert_numeric_columns(df)
+        with pd.ExcelWriter(path, engine="openpyxl") as writer:
+            df_excel.to_excel(writer, index=False, sheet_name="Veriler")
+            ws = writer.sheets["Veriler"]
+
+            # Başlıkları kalın yap ve filtre ekle
+            for cell in ws[1]:
+                cell.font = Font(bold=True)
+            ws.auto_filter.ref = ws.dimensions
+
+            # Sütun genişliklerini içeriğe göre otomatik ayarla (max 55 karakter)
+            for idx, col in enumerate(df_excel.columns, start=1):
+                max_len = max(
+                    [len(str(col))] + [len(str(val)) for val in df_excel[col].fillna("")]
+                )
+                ws.column_dimensions[get_column_letter(idx)].width = min(max_len + 4, 55)
         return path
 
     if fmt == "json":

@@ -26,6 +26,9 @@ class BS4Engine(BaseScraper):
                     headers=get_random_headers(),
                     timeout=config.timeout,
                 )
+                # 403 bot engelinde retry döngüsüne girmeden doğrudan detect_block'a geçir
+                if resp.status_code == 403:
+                    return resp
                 resp.raise_for_status()
                 return resp
 
@@ -37,7 +40,7 @@ class BS4Engine(BaseScraper):
 
             blocked, reason = detect_block(response.status_code, response.text)
             if blocked:
-                emit_log(log_fn, f"[BS4] UYARI: {reason} (Dinamik tarayıcı veya ScraperAPI önerilir.)")
+                emit_log(log_fn, f"[BS4] UYARI: {reason} (Playwright Stealth veya ScraperAPI önerilir.)")
                 break
 
             page_records = parse_html(

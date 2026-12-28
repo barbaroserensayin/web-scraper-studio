@@ -33,6 +33,19 @@ jobs:
           --collect-all groovy
           --collect-all scrapy
           --collect-all playwright
+          --copy-metadata lxml
+          --copy-metadata scrapy
+          --copy-metadata twisted
+          --copy-metadata parsel
+          --copy-metadata w3lib
+          --copy-metadata queuelib
+          --copy-metadata cssselect
+          --copy-metadata itemloaders
+          --copy-metadata protego
+          --copy-metadata cryptography
+          --copy-metadata pyOpenSSL
+          --copy-metadata service-identity
+          --copy-metadata zope.interface
           --hidden-import pymysql
           --hidden-import openpyxl
           --hidden-import lxml.etree
