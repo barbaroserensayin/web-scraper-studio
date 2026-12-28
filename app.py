@@ -7,9 +7,9 @@ def _clean_url(raw_url: str) -> str:
     md_match = re.search(r"\((https?://[^)\s]+)\)", text)
     if md_match:
         return md_match.group(1).strip()
-    url_match = re.search(r"https?://[^\s\]<>"']+", text)
+    url_match = re.search(r"https?://[^\s\]<>]+", text)
     if url_match:
-        return url_match.group(0).strip()
+        return url_match.group(0).strip('"').strip("'")
     return text
 
 import threading
