@@ -1,19 +1,8 @@
+import json
 import queue
 import re
-
-def _clean_url(raw_url: str) -> str:
-    """Yanlışlıkla yapıştırılan Markdown [url](url) veya boşluklu linkleri temizler."""
-    text = (raw_url or "").strip()
-    md_match = re.search(r"\((https?://[^)\s]+)\)", text)
-    if md_match:
-        return md_match.group(1).strip()
-    url_match = re.search(r"https?://[^\s\]<>]+", text)
-    if url_match:
-        return url_match.group(0).strip('"').strip("'")
-    return text
-
 import threading
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Tuple
 
 import gradio as gr
 import pandas as pd
@@ -24,6 +13,14 @@ from storage.database import (
     list_favorite_names,
     get_favorite,
     delete_favorite,
+    list_card_presets,
+    get_card_preset,
+    save_card_preset,
+    delete_card_preset,
+    list_filter_presets,
+    get_filter_preset,
+    save_filter_preset,
+    delete_filter_preset,
 )
 from storage.exporter import export_to_file, export_to_mysql
 from engines.base import ScrapeJobConfig
@@ -39,13 +36,226 @@ ENGINE_CHOICES = [
     ("Hazır Scraping API (ScraperAPI)", "scraperapi"),
 ]
 
-FILTER_HEADERS = ["Sütun Adı", "Seçici", "Tip (css/xpath)", "Özellik (text/href/src/title)", "Temizleme (trim/number/lower/upper/none)"]
+FILTER_HEADERS = [
+    "Sütun Adı",
+    "Seçici",
+    "Tip (css/xpath)",
+    "Özellik (text/href/src/title)",
+    "Temizleme (trim/number/lower/upper/none)",
+]
 
 DEFAULT_FILTERS = [
     ["Kitap", "h3 a", "css", "title", "trim"],
     ["Fiyat", ".price_color", "css", "text", "number"],
     ["Link", "h3 a", "css", "href", "trim"],
 ]
+
+COMMON_FIELD_SELECTORS = [
+    "h1",
+    "h2",
+    "h2 a",
+    "h3 a",
+    ".title",
+    ".price, .price_color",
+    "p",
+    "a",
+    "img",
+    "time",
+    "td:nth-child(1)",
+    "td:nth-child(2)",
+    "td:nth-child(3)",
+    "title",
+    ".//a",
+    ".//span",
+]
+
+TOOLTIP_BIND_JS = """
+(rawJson) => {
+    try {
+        window.__WSS_TOOLTIPS__ = JSON.parse(rawJson || "{}");
+    } catch (e) {
+        window.__WSS_TOOLTIPS__ = {};
+    }
+
+    let tip = document.getElementById("wss-hover-tooltip");
+    if (!tip) {
+        tip = document.createElement("div");
+        tip.id = "wss-hover-tooltip";
+        Object.assign(tip.style, {
+            position: "fixed",
+            zIndex: "999999",
+            display: "none",
+            maxWidth: "360px",
+            padding: "9px 13px",
+            borderRadius: "8px",
+            background: "#18181b",
+            color: "#f4f4f5",
+            border: "1px solid #f97316",
+            boxShadow: "0 10px 26px rgba(0, 0, 0, 0.55)",
+            fontSize: "13px",
+            lineHeight: "1.45",
+            pointerEvents: "none",
+            whiteSpace: "normal",
+        });
+        document.body.appendChild(tip);
+    }
+
+    if (!window.__WSS_TOOLTIP_BOUND__) {
+        window.__WSS_TOOLTIP_BOUND__ = true;
+
+        const findDesc = (rawText) => {
+            const map = window.__WSS_TOOLTIPS__ || {};
+            const txt = (rawText || "").replace(/^✓\s*/, "").trim();
+            if (!txt) return "";
+            if (map[txt]) return map[txt];
+            const base = txt.split(" — ")[0].trim();
+            if (map[base]) return map[base];
+            for (const key of Object.keys(map)) {
+                if (txt.includes(key)) return map[key];
+            }
+            return "";
+        };
+
+        const placeTip = (x, y) => {
+            const pad = 16;
+            const rect = tip.getBoundingClientRect();
+            let left = x + pad;
+            let top = y + 14;
+            if (left + rect.width > window.innerWidth - 12) {
+                left = Math.max(12, x - rect.width - pad);
+            }
+            if (top + rect.height > window.innerHeight - 12) {
+                top = Math.max(12, y - rect.height - 14);
+            }
+            tip.style.left = left + "px";
+            tip.style.top = top + "px";
+        };
+
+        document.addEventListener("mouseover", (e) => {
+            const target = e.target;
+            const opt = target && target.closest
+                ? target.closest("li.item, [role='option'], ul.options li")
+                : null;
+            if (!opt) {
+                tip.style.display = "none";
+                return;
+            }
+            const desc = findDesc(opt.textContent);
+            if (desc) {
+                opt.setAttribute("title", desc);
+                tip.textContent = desc;
+                tip.style.display = "block";
+                placeTip(e.clientX, e.clientY);
+            } else {
+                tip.style.display = "none";
+            }
+        });
+
+        document.addEventListener("mousemove", (e) => {
+            if (tip.style.display === "block") {
+                placeTip(e.clientX, e.clientY);
+            }
+        });
+
+        document.addEventListener("mouseout", (e) => {
+            const target = e.target;
+            const opt = target && target.closest
+                ? target.closest("li.item, [role='option'], ul.options li")
+                : null;
+            if (opt) {
+                tip.style.display = "none";
+            }
+        });
+
+        document.addEventListener("mousedown", () => {
+            tip.style.display = "none";
+        });
+    }
+}
+"""
+
+
+def _clean_url(raw_url: str) -> str:
+    """Yanlışlıkla yapıştırılan Markdown [url](url) veya boşluklu linkleri temizler."""
+    text = (raw_url or "").strip()
+    md_match = re.search(r"\((https?://[^)\s]+)\)", text)
+    if md_match:
+        return md_match.group(1).strip()
+    url_match = re.search(r"https?://[^\s\]<>]+", text)
+    if url_match:
+        return url_match.group(0).strip('"').strip("'")
+    return text
+
+
+def _card_dropdown_choices() -> List[Tuple[str, str]]:
+    choices: List[Tuple[str, str]] = [("(Kapsayıcı Yok — Tüm Sayfa)", "")]
+    for item in list_card_presets():
+        prefix = "★ " if not item["is_builtin"] else ""
+        display = f"{prefix}{item['selector']} — {item['label']} ({item['selector_type'].upper()})"
+        choices.append((display, item["selector"]))
+    return choices
+
+
+def _filter_dropdown_choices() -> List[Tuple[str, str]]:
+    choices: List[Tuple[str, str]] = []
+    for item in list_filter_presets():
+        prefix = "★ " if not item["is_builtin"] else ""
+        display = f"{prefix}{item['preset_name']} — [{item['selector']}]"
+        choices.append((display, item["preset_name"]))
+    return choices
+
+
+def _build_tooltips_json() -> str:
+    tips: Dict[str, str] = {
+        "(Kapsayıcı Yok — Tüm Sayfa)": "Kapsayıcı kart kullanmadan doğrudan tüm sayfa üzerinden tekil veri (ör. sayfa başlığı veya ana metin) çeker.",
+    }
+    for item in list_card_presets():
+        prefix = "★ " if not item["is_builtin"] else ""
+        display = f"{prefix}{item['selector']} — {item['label']} ({item['selector_type'].upper()})"
+        desc = f"[{item['selector_type'].upper()}] {item['label']}: {item['description']}"
+        tips[display] = desc
+        tips[item["selector"]] = desc
+
+    for item in list_filter_presets():
+        prefix = "★ " if not item["is_builtin"] else ""
+        display = f"{prefix}{item['preset_name']} — [{item['selector']}]"
+        desc = (
+            f"{item['description']} "
+            f"(Sütun: {item['col_name']} | Seçici: {item['selector']} | "
+            f"{item['selector_type'].upper()} | Özellik: {item['attribute']} | Temizleme: {item['clean_mode']})"
+        )
+        tips[display] = desc
+        tips[item["preset_name"]] = desc
+
+    return json.dumps(tips, ensure_ascii=False)
+
+
+def _format_card_info(selector: str) -> str:
+    sel = (selector or "").strip()
+    if not sel:
+        return "ℹ️ **Kapsayıcı Yok:** Filtreler doğrudan tüm sayfa üzerinde çalıştırılır."
+    preset = get_card_preset(sel)
+    if preset:
+        badge = "Kayıtlı Kartım" if not preset["is_builtin"] else "Hazır Kart"
+        return f"💡 **{preset['label']}** (`{preset['selector_type'].upper()}` · {badge}): {preset['description']}"
+    return f"✏️ **Özel Kart Seçicisi:** `{sel}` — Sık kullanıyorsan alttaki panelden listeye kaydedebilirsin."
+
+
+def _format_filter_info(preset_or_custom: str) -> str:
+    val = (preset_or_custom or "").strip()
+    if not val:
+        return "ℹ️ Listeden bir hazır filtre seçebilir veya doğrudan kendi seçicini (örn. `Fiyat|.urun-fiyat`) yazıp **+ Tabloya Ekle** diyebilirsin."
+    preset = get_filter_preset(val)
+    if preset:
+        return (
+            f"💡 **{preset['preset_name']}:** {preset['description']}  \n"
+            f"`Sütun: {preset['col_name']}` · `Seçici: {preset['selector']}` · "
+            f"`Tip: {preset['selector_type']}` · `Özellik: {preset['attribute']}` · `Temizleme: {preset['clean_mode']}`"
+        )
+    return (
+        f"✏️ **Özel Filtre Girişi:** `{val}` — **+ Tabloya Ekle** dersen otomatik satır olarak eklenir "
+        f"(`SütunAdı|Seçici` biçimini de kullanabilirsin)."
+    )
 
 
 def _table_to_filters(table_data: Any) -> List[Dict[str, str]]:
@@ -94,14 +304,184 @@ def _filters_to_table(filters: List[Dict[str, Any]]) -> List[List[str]]:
     ]
 
 
+def _append_filter_to_table(table_data: Any, new_row: List[str]) -> List[List[str]]:
+    existing = _table_to_filters(table_data)
+    rows = _filters_to_table(existing) if existing else []
+    rows.append(new_row)
+    return rows
+
+
+# -------------------- OLAY İŞLEYİCİLER --------------------
+
 def on_engine_change(engine: str):
-    """Seçilen motora göre ilgili gelişmiş ayar kutularını gösterir/gizler."""
     is_browser = engine in ("playwright", "selenium")
     is_api = engine == "scraperapi"
     return (
-        gr.update(visible=is_browser),  # browser_group
-        gr.update(visible=is_api),      # api_group
+        gr.update(visible=is_browser),
+        gr.update(visible=is_api),
     )
+
+
+def on_card_selector_change(selector: str):
+    sel = (selector or "").strip()
+    preset = get_card_preset(sel)
+    if preset:
+        return (
+            gr.update(value=preset["selector_type"]),
+            _format_card_info(sel),
+            preset["label"],
+            preset["description"],
+        )
+    auto_type = "xpath" if sel.startswith("/") or sel.startswith(".//") else None
+    type_upd = gr.update(value=auto_type) if auto_type else gr.update()
+    return type_upd, _format_card_info(sel), "", ""
+
+
+def on_save_card_preset(selector: str, selector_type: str, label: str, description: str):
+    try:
+        msg = save_card_preset(selector, selector_type, label, description)
+        choices = _card_dropdown_choices()
+        clean_sel = (selector or "").strip()
+        return (
+            gr.update(choices=choices, value=clean_sel),
+            _format_card_info(clean_sel),
+            f"✅ {msg}",
+            _build_tooltips_json(),
+        )
+    except Exception as exc:
+        return gr.update(), gr.update(), f"❌ Hata: {exc}", gr.update()
+
+
+def on_delete_card_preset(selector: str):
+    try:
+        msg = delete_card_preset(selector)
+        choices = _card_dropdown_choices()
+        return (
+            gr.update(choices=choices, value=""),
+            _format_card_info(""),
+            f"🗑️ {msg}",
+            _build_tooltips_json(),
+        )
+    except Exception as exc:
+        return gr.update(), gr.update(), f"❌ Hata: {exc}", gr.update()
+
+
+def on_filter_preset_change(selected_val: str):
+    val = (selected_val or "").strip()
+    preset = get_filter_preset(val)
+    if preset:
+        return (
+            _format_filter_info(val),
+            preset["col_name"],
+            preset["selector"],
+            preset["selector_type"],
+            preset["attribute"],
+            preset["clean_mode"],
+            preset["preset_name"],
+            preset["description"],
+        )
+    return (
+        _format_filter_info(val),
+        gr.update(),
+        gr.update(),
+        gr.update(),
+        gr.update(),
+        gr.update(),
+        gr.update(),
+        gr.update(),
+    )
+
+
+def on_add_preset_to_table(selected_or_typed: str, table_data: Any):
+    val = (selected_or_typed or "").strip()
+    if not val:
+        return table_data, "ℹ️ Önce listeden bir filtre seçin veya yeni bir seçici yazın."
+
+    preset = get_filter_preset(val)
+    if preset:
+        new_row = [
+            preset["col_name"],
+            preset["selector"],
+            preset["selector_type"],
+            preset["attribute"],
+            preset["clean_mode"],
+        ]
+        return _append_filter_to_table(table_data, new_row), f"✅ '{preset['preset_name']}' tabloya eklendi."
+
+    # Listede yoksa kullanıcı kendi yazdı: "Sütun|Seçici" veya doğrudan "Seçici"
+    if "|" in val:
+        col_part, sel_part = [p.strip() for p in val.split("|", 1)]
+        col_name = col_part or "Alan"
+        selector = sel_part
+    else:
+        selector = val
+        clean_col = re.sub(r"[^a-zA-Z0-9_]+", "", selector.split()[-1]) or "OzelAlan"
+        col_name = clean_col[:20].capitalize()
+
+    sel_type = "xpath" if selector.startswith("/") or selector.startswith(".//") else "css"
+    new_row = [col_name, selector, sel_type, "text", "trim"]
+    return (
+        _append_filter_to_table(table_data, new_row),
+        f"✅ Özel filtre (`{col_name}` -> `{selector}`) tabloya eklendi.",
+    )
+
+
+def on_add_custom_filter(col_name, selector, sel_type, attr, clean_mode, table_data):
+    c_name = (col_name or "").strip()
+    c_sel = (selector or "").strip()
+    if not c_name or not c_sel:
+        return table_data, "❌ Sütun Adı ve Seçici alanlarını doldurun."
+    new_row = [c_name, c_sel, sel_type or "css", (attr or "text").strip(), clean_mode or "trim"]
+    return _append_filter_to_table(table_data, new_row), f"✅ '{c_name}' satırı tabloya eklendi."
+
+
+def on_save_and_add_filter(
+    preset_name, col_name, selector, sel_type, attr, clean_mode, desc, table_data
+):
+    try:
+        msg = save_filter_preset(
+            preset_name=preset_name,
+            col_name=col_name,
+            selector=selector,
+            selector_type=sel_type,
+            attribute=attr,
+            clean_mode=clean_mode,
+            description=desc,
+        )
+        final_pname = (preset_name or "").strip() or f"{col_name.strip()} ({selector.strip()})"
+        new_row = [
+            col_name.strip(),
+            selector.strip(),
+            sel_type or "css",
+            (attr or "text").strip(),
+            clean_mode or "trim",
+        ]
+        updated_table = _append_filter_to_table(table_data, new_row)
+        choices = _filter_dropdown_choices()
+        return (
+            gr.update(choices=choices, value=final_pname),
+            _format_filter_info(final_pname),
+            updated_table,
+            f"✅ {msg} ve tabloya eklendi.",
+            _build_tooltips_json(),
+        )
+    except Exception as exc:
+        return gr.update(), gr.update(), table_data, f"❌ Hata: {exc}", gr.update()
+
+
+def on_delete_filter_preset(preset_name: str):
+    try:
+        msg = delete_filter_preset(preset_name)
+        choices = _filter_dropdown_choices()
+        first_val = choices[0][1] if choices else None
+        return (
+            gr.update(choices=choices, value=first_val),
+            _format_filter_info(first_val or ""),
+            f"🗑️ {msg}",
+            _build_tooltips_json(),
+        )
+    except Exception as exc:
+        return gr.update(), gr.update(), f"❌ Hata: {exc}", gr.update()
 
 
 def on_add_filter_row(table_data):
@@ -111,22 +491,28 @@ def on_add_filter_row(table_data):
     return rows
 
 
+def on_clear_filters():
+    return [["", "", "css", "text", "trim"]], "🧹 Filtre tablosu temizlendi."
+
+
 def on_load_favorite(fav_name: str):
     if not fav_name:
-        return [gr.update()] * 11 + ["Lütfen yüklenecek bir favori seçin."]
+        return [gr.update()] * 14 + ["Lütfen yüklenecek bir favori seçin."]
     fav = get_favorite(fav_name)
     if not fav:
-        return [gr.update()] * 11 + [f"'{fav_name}' bulunamadı."]
+        return [gr.update()] * 14 + [f"'{fav_name}' bulunamadı."]
 
     is_browser = fav["engine"] in ("playwright", "selenium")
     is_api = fav["engine"] == "scraperapi"
+    loaded_sel = fav.get("item_selector") or ""
 
     return (
         fav["name"],
         fav["url"],
         fav["engine"],
-        fav["item_selector"],
+        loaded_sel,
         fav["item_selector_type"],
+        _format_card_info(loaded_sel),
         _filters_to_table(fav["filters"]),
         fav["pagination_selector"],
         fav["max_pages"],
@@ -145,14 +531,15 @@ def on_save_favorite(
 ):
     try:
         filters = _table_to_filters(filters_table)
-        if not url or not url.strip():
+        clean_u = _clean_url(url)
+        if not clean_u:
             raise ValueError("Hedef URL boş olamaz.")
         if not filters:
             raise ValueError("En az bir geçerli veri filtresi (Sütun Adı ve Seçici) girmelisiniz.")
 
         msg = save_favorite(
             name=fav_name,
-            url=_clean_url(url),
+            url=clean_u,
             engine=engine,
             item_selector=item_selector or "",
             item_selector_type=item_selector_type or "css",
@@ -183,8 +570,8 @@ def _execute_scrape_stream(
     pagination_selector, max_pages, delay_min, delay_max, max_retries,
     wait_selector, scroll_count, api_key, render_js, preview_only: bool
 ):
-    """Taramayı arka plan iş parçacığında çalıştırıp canlı logları arayüze akıtır."""
-    if not url or not url.strip():
+    clean_u = _clean_url(url)
+    if not clean_u:
         yield "Hata: Lütfen geçerli bir hedef URL girin.", pd.DataFrame(), []
         return
 
@@ -194,7 +581,7 @@ def _execute_scrape_stream(
         return
 
     cfg = ScrapeJobConfig(
-        url=_clean_url(url),
+        url=clean_u,
         engine=engine,
         filters=filters,
         item_selector=(item_selector or "").strip(),
@@ -226,7 +613,7 @@ def _execute_scrape_stream(
             result_box["error"] = str(exc)
             log_queue.put(f"KRİTİK HATA: {exc}")
         finally:
-            log_queue.put(None)  # Bitiş sinyali
+            log_queue.put(None)
 
     thread = threading.Thread(target=_worker, daemon=True)
     thread.start()
@@ -268,7 +655,7 @@ def on_preview_scrape(*args):
 def on_export_file(records, fmt, prefix):
     try:
         path = export_to_file(records, fmt=fmt, filename_prefix=prefix)
-        return path, f"Dosya oluşturuldu ve Google Drive'a kaydedildi: {path}"
+        return path, f"Dosya oluşturuldu ve exports klasörüne kaydedildi: {path}"
     except Exception as exc:
         return None, f"Dışa aktarma hatası: {exc}"
 
@@ -292,9 +679,13 @@ def on_export_mysql(records, host, port, user, password, database, table_name, i
 
 def build_ui() -> gr.Blocks:
     initial_favs = list_favorite_names()
+    initial_card_choices = _card_dropdown_choices()
+    initial_filter_choices = _filter_dropdown_choices()
+    first_filter_val = initial_filter_choices[0][1] if initial_filter_choices else None
 
     with gr.Blocks(title="Web Scraper Studio") as demo:
         records_state = gr.State([])
+        tooltips_json_box = gr.Textbox(value="", visible=False, elem_id="wss-tooltips-json")
 
         gr.Markdown("# Web Scraper Studio\nÇoklu motor destekli, favori şablonlu ve filtre tabanlı web kazıma aracı.")
 
@@ -337,12 +728,16 @@ def build_ui() -> gr.Blocks:
                         scale=2,
                     )
 
+                # ---- KAPSAYICI KART SEÇİCİSİ (SEÇ VEYA YAZ + HOVER AÇIKLAMA + KAYDET) ----
                 with gr.Row():
-                    item_selector_input = gr.Textbox(
-                        label="Kapsayıcı Kart Seçicisi (Opsiyonel - her ürün/haber kutusu)",
+                    item_selector_input = gr.Dropdown(
+                        label="Kapsayıcı Kart Seçicisi (Listeden seçin veya yeni kod yazıp Enter'a basın)",
+                        choices=initial_card_choices,
                         value="article.product_pod",
-                        placeholder="Örn: article.product_pod veya div.item-card",
-                        scale=3,
+                        allow_custom_value=True,
+                        filterable=True,
+                        scale=4,
+                        elem_id="container-selector-dd",
                     )
                     item_selector_type = gr.Radio(
                         label="Kapsayıcı Tipi",
@@ -351,7 +746,26 @@ def build_ui() -> gr.Blocks:
                         scale=1,
                     )
 
-                # Dinamik motor ayarları (Playwright / Selenium seçilince açılır)
+                item_selector_info = gr.Markdown(_format_card_info("article.product_pod"))
+
+                with gr.Accordion("💾 Sık Kullanılan Kart Seçicisini Listeye Kaydet / Sil", open=False):
+                    with gr.Row():
+                        card_label_input = gr.Textbox(
+                            label="Kart Kısa Adı",
+                            placeholder="Örn: Emlak İlan Kartı",
+                            scale=2,
+                        )
+                        card_desc_input = gr.Textbox(
+                            label="Açıklama (Listede üzerine gelince görünür)",
+                            placeholder="Örn: İlan listeleme sayfasındaki her bir daire kartını seçer.",
+                            scale=3,
+                        )
+                    with gr.Row():
+                        save_card_btn = gr.Button("💾 Mevcut Kart Seçicisini Listeye Kaydet", variant="primary", size="sm")
+                        del_card_btn = gr.Button("🗑️ Seçili Kartı Listeden Sil", variant="stop", size="sm")
+                    card_preset_status = gr.Markdown("")
+
+                # Dinamik motor ayarları
                 with gr.Group(visible=False) as browser_group:
                     gr.Markdown("**Tarayıcı Otomasyonu Ayarları (JS & Dinamik İçerik)**")
                     with gr.Row():
@@ -364,7 +778,7 @@ def build_ui() -> gr.Blocks:
                             minimum=0, maximum=20, step=1, value=0,
                         )
 
-                # ScraperAPI ayarları (ScraperAPI seçilince açılır)
+                # ScraperAPI ayarları
                 with gr.Group(visible=False) as api_group:
                     gr.Markdown("**ScraperAPI Ayarları**")
                     with gr.Row():
@@ -378,7 +792,75 @@ def build_ui() -> gr.Blocks:
                             value=True,
                         )
 
+                # ---- VERİ FİLTRELERİ (HAZIR SEÇ VEYA YAZ + KAYDET + TABLO) ----
                 gr.Markdown("### Veri Filtreleri (Çekilecek Sütunlar)")
+
+                with gr.Row():
+                    filter_preset_dd = gr.Dropdown(
+                        label="Yaygın / Kayıtlı Veri Filtresi (Listeden seçin veya doğrudan 'Sütun|Seçici' yazın — üzerine gelince açıklama görünür)",
+                        choices=initial_filter_choices,
+                        value=first_filter_val,
+                        allow_custom_value=True,
+                        filterable=True,
+                        scale=4,
+                        elem_id="filter-preset-dd",
+                    )
+                    add_preset_btn = gr.Button("+ Tabloya Ekle", variant="primary", scale=1)
+                    clear_filters_btn = gr.Button("Tabloyu Temizle", variant="secondary", scale=1)
+
+                filter_preset_info = gr.Markdown(_format_filter_info(first_filter_val or ""))
+
+                with gr.Accordion("💾 Özel Sütun / Filtre Oluştur ve Listeye Kaydet / Sil", open=False):
+                    with gr.Row():
+                        cf_col_name = gr.Textbox(
+                            label="Sütun Adı",
+                            placeholder="Örn: Yildiz",
+                            scale=2,
+                        )
+                        cf_selector = gr.Dropdown(
+                            label="Seçici (Seç veya Yaz)",
+                            choices=COMMON_FIELD_SELECTORS,
+                            value="",
+                            allow_custom_value=True,
+                            filterable=True,
+                            scale=3,
+                        )
+                        cf_type = gr.Dropdown(
+                            label="Tip",
+                            choices=["css", "xpath"],
+                            value="css",
+                            scale=1,
+                        )
+                        cf_attr = gr.Dropdown(
+                            label="Özellik",
+                            choices=["text", "href", "src", "title", "alt", "data-id", "value"],
+                            value="text",
+                            allow_custom_value=True,
+                            scale=1,
+                        )
+                        cf_clean = gr.Dropdown(
+                            label="Temizleme",
+                            choices=["trim", "number", "lower", "upper", "none"],
+                            value="trim",
+                            scale=1,
+                        )
+                    with gr.Row():
+                        cf_preset_name = gr.Textbox(
+                            label="Listedeki Şablon Adı (Opsiyonel)",
+                            placeholder="Örn: GitHub Yıldız Sayısı (boşsa Sütun Adı kullanılır)",
+                            scale=2,
+                        )
+                        cf_desc = gr.Textbox(
+                            label="Açıklama (Listede üzerine gelince görünür)",
+                            placeholder="Örn: Proje kartındaki yıldız sayısını saf sayı olarak çeker.",
+                            scale=3,
+                        )
+                    with gr.Row():
+                        cf_add_only_btn = gr.Button("+ Sadece Tabloya Ekle", variant="secondary", size="sm")
+                        cf_save_add_btn = gr.Button("💾 Listeye Kaydet ve Tabloya Ekle", variant="primary", size="sm")
+                        cf_del_preset_btn = gr.Button("🗑️ Seçili Filtreyi Listeden Sil", variant="stop", size="sm")
+                    cf_status = gr.Markdown("")
+
                 filters_df = gr.Dataframe(
                     headers=FILTER_HEADERS,
                     value=DEFAULT_FILTERS,
@@ -386,9 +868,9 @@ def build_ui() -> gr.Blocks:
                     row_count=(3, "dynamic"),
                     col_count=(5, "fixed"),
                     interactive=True,
-                    label="Hücrelere tıklayarak filtre düzenleyebilir veya yeni satır ekleyebilirsiniz.",
+                    label="Aktif Veri Filtreleri (Hücrelere tıklayarak doğrudan düzenleyebilirsiniz)",
                 )
-                add_row_btn = gr.Button("+ Yeni Filtre Satırı Ekle", size="sm")
+                add_row_btn = gr.Button("+ Boş Filtre Satırı Ekle", size="sm")
 
                 with gr.Accordion("Sayfalama (Pagination), Hız Sınırlama ve Hata Yönetimi", open=False):
                     with gr.Row():
@@ -424,7 +906,7 @@ def build_ui() -> gr.Blocks:
 
             # ==================== SEKME 2: DIŞA AKTARMA ====================
             with gr.Tab("2. Dışa Aktarma (CSV / Excel / JSON / MySQL)"):
-                gr.Markdown("### Dosya Olarak Dışa Aktar (Drive'a Kaydet ve İndir)")
+                gr.Markdown("### Dosya Olarak Dışa Aktar (Kaydet ve İndir)")
                 with gr.Row():
                     export_fmt = gr.Radio(
                         label="Dosya Biçimi",
@@ -459,45 +941,92 @@ def build_ui() -> gr.Blocks:
             # ==================== SEKME 3: REHBER ====================
             with gr.Tab("3. Hızlı Filtre Rehberi"):
                 gr.Markdown("""
-### Veri Filtresi Sütunları Nasıl Doldurulur?
-* **Sütun Adı:** Çıktı tablosunda görünecek başlık (örn. `Ürün Adı`, `Fiyat`, `Görsel`).
-* **Seçici:** Tarayıcıda sağ tık → *İncele (Inspect)* ile aldığınız CSS (örn. `h2.title`, `.price`) veya XPath (örn. `.//span[@class='price']`) ifadesi.
-* **Tip:** `css` veya `xpath`.
-* **Özellik:** Metin çekmek için `text`; bağlantı için `href`; resim adresi için `src`; başlık niteliği için `title`.
-* **Temizleme Kuralı:**
-  * `trim`: Gereksiz boşlukları ve satır atlamalarını temizler.
-  * `number`: Para birimi ve metinleri atıp saf sayıya çevirir (`1.499,90 TL` → `1499.90`).
-  * `lower` / `upper`: Tüm metni küçük/büyük harfe çevirir.
-  * `none`: Ham metni dokunmadan bırakır.
+### Yeni Şablon Sistemi Nasıl Kullanılır?
+* **Kapsayıcı Kart Seçicisi:** Listeden yaygın bir kart seçebilir (fareyle üstüne geldiğinizde açıklaması görünür) ya da kendi CSS/XPath kodunuzu yazıp **Enter**'a basabilirsiniz. Sık kullandığınız kartları altındaki **Kaydet** panelinden kalıcı listeye ekleyebilirsiniz (yıldızlı `★` olarak en üstte görünür).
+* **Veri Filtreleri:** Hazır şablonlardan tek tıkla tabloya sütun ekleyebilir veya doğrudan `SütunAdı|Seçici` yazıp ekleyebilirsiniz. Kendi sık kullandığınız filtreleri **Özel Sütun / Filtre Oluştur ve Listeye Kaydet** panelinden kalıcı hale getirebilirsiniz.
 
-### Hangi Motoru Ne Zaman Seçmelisiniz?
-* **Requests + BeautifulSoup:** Statik sitelerde en hızlı ve en hafif başlangıç noktası.
-* **Scrapy:** Çok sayfalı statik listeleri yüksek hızda taramak için.
-* **Playwright / Selenium:** Verileri JavaScript ile sonradan yükleyen veya aşağı kaydırınca açılan (infinite scroll) siteler için.
-* **ScraperAPI:** Cloudflare, yoğun IP engeli veya CAPTCHA çıkaran zorlu siteler için.
+### Temizleme Kuralları
+* `trim`: Gereksiz boşlukları ve satır atlamalarını temizler.
+* `number`: Para birimi ve metinleri atıp saf sayıya çevirir (`1.499,90 TL` → `1499.90`).
+* `lower` / `upper`: Tüm metni küçük/büyük harfe çevirir.
+* `none`: Ham metni dokunmadan bırakır.
                 """)
 
         # ==================== OLAY BAĞLANTILARI ====================
+        demo.load(fn=_build_tooltips_json, outputs=[tooltips_json_box])
+        tooltips_json_box.change(fn=None, inputs=[tooltips_json_box], js=TOOLTIP_BIND_JS)
+
         engine_dropdown.change(
             fn=on_engine_change,
             inputs=[engine_dropdown],
             outputs=[browser_group, api_group],
         )
 
+        # Kapsayıcı kart seçicisi olayları
+        item_selector_input.change(
+            fn=on_card_selector_change,
+            inputs=[item_selector_input],
+            outputs=[item_selector_type, item_selector_info, card_label_input, card_desc_input],
+        )
+        save_card_btn.click(
+            fn=on_save_card_preset,
+            inputs=[item_selector_input, item_selector_type, card_label_input, card_desc_input],
+            outputs=[item_selector_input, item_selector_info, card_preset_status, tooltips_json_box],
+        )
+        del_card_btn.click(
+            fn=on_delete_card_preset,
+            inputs=[item_selector_input],
+            outputs=[item_selector_input, item_selector_info, card_preset_status, tooltips_json_box],
+        )
+
+        # Veri filtresi şablon olayları
+        filter_preset_dd.change(
+            fn=on_filter_preset_change,
+            inputs=[filter_preset_dd],
+            outputs=[
+                filter_preset_info, cf_col_name, cf_selector, cf_type,
+                cf_attr, cf_clean, cf_preset_name, cf_desc,
+            ],
+        )
+        add_preset_btn.click(
+            fn=on_add_preset_to_table,
+            inputs=[filter_preset_dd, filters_df],
+            outputs=[filters_df, cf_status],
+        )
+        clear_filters_btn.click(
+            fn=on_clear_filters,
+            outputs=[filters_df, cf_status],
+        )
+        cf_add_only_btn.click(
+            fn=on_add_custom_filter,
+            inputs=[cf_col_name, cf_selector, cf_type, cf_attr, cf_clean, filters_df],
+            outputs=[filters_df, cf_status],
+        )
+        cf_save_add_btn.click(
+            fn=on_save_and_add_filter,
+            inputs=[cf_preset_name, cf_col_name, cf_selector, cf_type, cf_attr, cf_clean, cf_desc, filters_df],
+            outputs=[filter_preset_dd, filter_preset_info, filters_df, cf_status, tooltips_json_box],
+        )
+        cf_del_preset_btn.click(
+            fn=on_delete_filter_preset,
+            inputs=[filter_preset_dd],
+            outputs=[filter_preset_dd, filter_preset_info, cf_status, tooltips_json_box],
+        )
+
         add_row_btn.click(fn=on_add_filter_row, inputs=[filters_df], outputs=[filters_df])
 
+        # Favoriler
         load_fav_btn.click(
             fn=on_load_favorite,
             inputs=[fav_dropdown],
             outputs=[
                 fav_name_input, url_input, engine_dropdown,
-                item_selector_input, item_selector_type, filters_df,
-                pagination_input, max_pages_input, delay_min_input,
+                item_selector_input, item_selector_type, item_selector_info,
+                filters_df, pagination_input, max_pages_input, delay_min_input,
                 delay_max_input, max_retries_input,
                 browser_group, api_group, fav_status,
             ],
         )
-
         save_fav_btn.click(
             fn=on_save_favorite,
             inputs=[
@@ -508,38 +1037,36 @@ def build_ui() -> gr.Blocks:
             ],
             outputs=[fav_dropdown, fav_status],
         )
-
         del_fav_btn.click(
             fn=on_delete_favorite,
             inputs=[fav_dropdown],
             outputs=[fav_dropdown, fav_status],
         )
 
+        # Tarama
         scrape_inputs = [
             url_input, engine_dropdown, item_selector_input, item_selector_type,
             filters_df, pagination_input, max_pages_input, delay_min_input,
             delay_max_input, max_retries_input, wait_selector_input,
             scroll_count_input, api_key_input, render_js_checkbox,
         ]
-
         preview_btn.click(
             fn=on_preview_scrape,
             inputs=scrape_inputs,
             outputs=[live_logs, live_preview_table, records_state],
         )
-
         scrape_btn.click(
             fn=on_start_scrape,
             inputs=scrape_inputs,
             outputs=[live_logs, live_preview_table, records_state],
         )
 
+        # Dışa aktarma
         export_btn.click(
             fn=on_export_file,
             inputs=[records_state, export_fmt, export_prefix],
             outputs=[download_file, export_status],
         )
-
         mysql_btn.click(
             fn=on_export_mysql,
             inputs=[

@@ -27,7 +27,7 @@ class BS4Engine(BaseScraper):
                     timeout=config.timeout,
                 )
                 # 403 bot engelinde retry döngüsüne girmeden doğrudan detect_block'a geçir
-                if resp.status_code == 403:
+                if resp.status_code in (403, 429, 503):
                     return resp
                 resp.raise_for_status()
                 return resp

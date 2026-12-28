@@ -7,7 +7,12 @@ from core.parser import parse_html, extract_next_page_url
 from core.rate_limiter import get_chrome_user_agent, human_delay, detect_block, retry_call
 
 STEALTH_JS = """
-Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+try {
+    delete Object.getPrototypeOf(navigator).webdriver;
+} catch (e) {}
+try {
+    delete navigator.webdriver;
+} catch (e) {}
 Object.defineProperty(navigator, 'languages', { get: () => ['tr-TR', 'tr', 'en-US', 'en'] });
 Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] });
 window.chrome = window.chrome || { runtime: {} };
@@ -34,7 +39,11 @@ class PlaywrightEngine(BaseScraper):
             browser = None
             for channel in (None, "msedge", "chrome"):
                 try:
-                    kwargs = {"headless": config.headless, "args": launch_args}
+                    kwargs = {
+                        "headless": config.headless,
+                        "args": launch_args,
+                        "ignore_default_args": ["--enable-automation"],
+                    }
                     if channel:
                         kwargs["channel"] = channel
                     browser = p.chromium.launch(**kwargs)
@@ -143,6 +152,7 @@ class SeleniumEngine(BaseScraper):
         options.add_argument("--disable-dev-shm-usage")
         options.add_argument("--disable-gpu")
         options.add_argument("--disable-blink-features=AutomationControlled")
+        options.add_experimental_option("excludeSwitches", ["enable-automation"])
         options.add_argument(f"user-agent={get_chrome_user_agent()}")
 
         try:
