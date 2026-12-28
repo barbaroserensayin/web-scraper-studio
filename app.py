@@ -69,7 +69,7 @@ COMMON_FIELD_SELECTORS = [
     ".//span",
 ]
 
-TOOLTIP_BIND_JS = """
+TOOLTIP_BIND_JS = r"""
 (rawJson) => {
     try {
         window.__WSS_TOOLTIPS__ = JSON.parse(rawJson || "{}");
@@ -81,27 +81,36 @@ TOOLTIP_BIND_JS = """
     if (!tip) {
         tip = document.createElement("div");
         tip.id = "wss-hover-tooltip";
+        if (typeof tip.showPopover === "function") {
+            tip.setAttribute("popover", "manual");
+        } else {
+            tip.style.display = "none";
+        }
         Object.assign(tip.style, {
             position: "fixed",
-            zIndex: "999999",
-            display: "none",
+            inset: "auto",
+            margin: "0",
+            zIndex: "2147483647",
             maxWidth: "360px",
-            padding: "9px 13px",
-            borderRadius: "8px",
+            padding: "10px 14px",
+            borderRadius: "10px",
             background: "#18181b",
-            color: "#f4f4f5",
-            border: "1px solid #f97316",
-            boxShadow: "0 10px 26px rgba(0, 0, 0, 0.55)",
+            color: "#fafafa",
+            border: "1.5px solid #f97316",
+            boxShadow: "0 12px 32px rgba(0, 0, 0, 0.78)",
             fontSize: "13px",
-            lineHeight: "1.45",
+            lineHeight: "1.5",
             pointerEvents: "none",
             whiteSpace: "normal",
+            overflow: "visible",
         });
         document.body.appendChild(tip);
     }
 
     if (!window.__WSS_TOOLTIP_BOUND__) {
         window.__WSS_TOOLTIP_BOUND__ = true;
+        const hasPopover = typeof tip.showPopover === "function";
+        let lastOpt = null;
 
         const findDesc = (rawText) => {
             const map = window.__WSS_TOOLTIPS__ || {};
@@ -116,19 +125,66 @@ TOOLTIP_BIND_JS = """
             return "";
         };
 
-        const placeTip = (x, y) => {
-            const pad = 16;
-            const rect = tip.getBoundingClientRect();
-            let left = x + pad;
-            let top = y + 14;
-            if (left + rect.width > window.innerWidth - 12) {
-                left = Math.max(12, x - rect.width - pad);
+        const placeTip = (optEl, listEl) => {
+            const optRect = optEl.getBoundingClientRect();
+            const listRect = listEl ? listEl.getBoundingClientRect() : optRect;
+            const tipRect = tip.getBoundingClientRect();
+            const gap = 12;
+            const vw = window.innerWidth;
+            const vh = window.innerHeight;
+
+            let left;
+            let top;
+
+            // 1. Öncelik: Açılır listenin sağ yanı (üst üste binmez)
+            if (listRect.right + gap + tipRect.width <= vw - 10) {
+                left = listRect.right + gap;
+                top = optRect.top;
             }
-            if (top + rect.height > window.innerHeight - 12) {
-                top = Math.max(12, y - rect.height - 14);
+            // 2. Öncelik: Açılır listenin sol yanı
+            else if (listRect.left - gap - tipRect.width >= 10) {
+                left = listRect.left - gap - tipRect.width;
+                top = optRect.top;
             }
-            tip.style.left = left + "px";
-            tip.style.top = top + "px";
+            // 3. Öncelik: Açılır listenin hemen üstü
+            else if (listRect.top - gap - tipRect.height >= 10) {
+                left = Math.min(optRect.left, vw - tipRect.width - 10);
+                top = listRect.top - gap - tipRect.height;
+            }
+            // 4. Yedek: Sağ kenar (Top Layer'da olduğu için daima üstte görünür)
+            else {
+                left = Math.max(10, vw - tipRect.width - 16);
+                top = Math.max(10, optRect.top - tipRect.height - 8);
+            }
+
+            if (top + tipRect.height > vh - 10) {
+                top = Math.max(10, vh - tipRect.height - 10);
+            }
+            if (top < 10) top = 10;
+            if (left < 10) left = 10;
+
+            tip.style.left = Math.round(left) + "px";
+            tip.style.top = Math.round(top) + "px";
+        };
+
+        const showTip = (text, optEl, listEl) => {
+            tip.textContent = text;
+            if (hasPopover) {
+                try { tip.hidePopover(); } catch (e) {}
+                try { tip.showPopover(); } catch (e) {}
+            } else {
+                tip.style.display = "block";
+            }
+            placeTip(optEl, listEl);
+        };
+
+        const hideTip = () => {
+            lastOpt = null;
+            if (hasPopover) {
+                try { tip.hidePopover(); } catch (e) {}
+            } else {
+                tip.style.display = "none";
+            }
         };
 
         document.addEventListener("mouseover", (e) => {
@@ -137,43 +193,28 @@ TOOLTIP_BIND_JS = """
                 ? target.closest("li.item, [role='option'], ul.options li")
                 : null;
             if (!opt) {
-                tip.style.display = "none";
+                if (lastOpt) hideTip();
                 return;
             }
+            if (opt === lastOpt) return;
             const desc = findDesc(opt.textContent);
             if (desc) {
-                opt.setAttribute("title", desc);
-                tip.textContent = desc;
-                tip.style.display = "block";
-                placeTip(e.clientX, e.clientY);
+                lastOpt = opt;
+                const listEl = opt.closest("ul.options, [role='listbox'], ul");
+                showTip(desc, opt, listEl);
             } else {
-                tip.style.display = "none";
+                hideTip();
             }
-        });
+        }, true);
 
-        document.addEventListener("mousemove", (e) => {
-            if (tip.style.display === "block") {
-                placeTip(e.clientX, e.clientY);
-            }
-        });
-
-        document.addEventListener("mouseout", (e) => {
-            const target = e.target;
-            const opt = target && target.closest
-                ? target.closest("li.item, [role='option'], ul.options li")
-                : null;
-            if (opt) {
-                tip.style.display = "none";
-            }
-        });
-
-        document.addEventListener("mousedown", () => {
-            tip.style.display = "none";
-        });
+        document.addEventListener("mousedown", hideTip, true);
+        document.addEventListener("keydown", (e) => {
+            if (e.key === "Escape" || e.key === "Enter") hideTip();
+        }, true);
+        document.documentElement.addEventListener("mouseleave", hideTip);
     }
 }
 """
-
 
 def _clean_url(raw_url: str) -> str:
     """Yanlışlıkla yapıştırılan Markdown [url](url) veya boşluklu linkleri temizler."""
