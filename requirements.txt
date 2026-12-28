@@ -1,0 +1,13 @@
+requests
+beautifulsoup4
+lxml
+scrapy
+playwright
+selenium
+tenacity
+pandas
+openpyxl
+sqlalchemy
+pymysql
+gradio
+pyinstaller
